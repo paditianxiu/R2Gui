@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=R2Gui
+Exec=r2gui
+Icon=me.padi.r2_flutter
+Terminal=false
+Categories=Development;
+StartupWMClass=me.padi.r2_flutter

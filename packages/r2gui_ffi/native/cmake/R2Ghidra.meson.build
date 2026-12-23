@@ -1,0 +1,80 @@
+# The verified r2ghidra release includes both the native decompiler and SLEIGH
+# sources. Compile the plugin against the same radare2 linked into the bridge.
+plugin_dir = 'r2ghidra-6.2.6'
+native_dir = plugin_dir / 'subprojects/ghidra-native'
+python = find_program('python3', native: true)
+patch_env = environment()
+# Keep git apply rooted in the extracted release even inside a project checkout.
+patch_env.set('GIT_CEILING_DIRECTORIES', meson.current_source_dir() / plugin_dir / 'subprojects')
+run_command(python, files(native_dir / 'scripts/apply_patches.py'), env: patch_env, check: true)
+import('fs').read(native_dir / 'sources.mk')
+foreach entry : [
+  ['BASE', 'ghidra_base'], ['SLEIGH', 'ghidra_sleigh'],
+  ['DECOMPILER', 'ghidra_decompiler'], ['LIBDECOMP', 'ghidra_library'],
+  ['SLEIGH_COMPILER', 'ghidra_compiler'],
+]
+  names = run_command(python, files(native_dir / 'scripts/sources.py'),
+    'GHIDRA_' + entry[0] + '_SRCS', check: true).stdout().strip().split()
+  sources = []
+  foreach name : names
+    sources += files(native_dir / 'src/decompiler' / name)
+  endforeach
+  set_variable(entry[1], sources)
+endforeach
+
+cpp = meson.get_compiler('cpp')
+# The NDK supplies libz for Android even when pkg-config is disabled.
+zlib = cpp.find_library('z')
+ghidra_inc = include_directories(native_dir / 'src/decompiler')
+ghidra_sources = ghidra_base + ghidra_sleigh + ghidra_decompiler + ghidra_library
+plugin_sources = []
+foreach source : [
+  'R2Architecture.cpp', 'R2LoadImage.cpp', 'R2Scope.cpp', 'R2TypeFactory.cpp',
+  'R2CommentDatabase.cpp', 'CodeXMLParse.cpp', 'ArchMap.cpp', 'R2PrintC.cpp',
+  'RCoreMutex.cpp', 'SleighAnalValue.cpp', 'SleighAsm.cpp', 'SleighInstruction.cpp',
+  'PcodeFixupPreprocessor.cpp', 'r2harvest.cpp', 'anal_ghidra_plugin.c',
+  'anal_ghidra.cpp', 'core_ghidra_plugin.c', 'core_ghidra.cpp',
+]
+  plugin_sources += files(plugin_dir / 'src' / source)
+endforeach
+r2gui_ghidra = static_library('r2gui-ghidra',
+  ghidra_sources + plugin_sources,
+  include_directories: [ghidra_inc, platform_inc, libsdb_includes],
+  dependencies: [zlib],
+  c_args: ['-DR2_PLUGIN_INCORE'], cpp_args: ['-DR2_PLUGIN_INCORE'],
+  override_options: ['cpp_std=c++20'], install: false)
+# Build the compiler and its archive for the build machine on cross builds.
+# The archive lets the linker pull only objects referenced by the compiler.
+sleigh_lib = r2gui_ghidra
+sleigh_zlib = zlib
+if meson.is_cross_build()
+  add_languages('cpp', native: true, required: true)
+  sleigh_zlib = meson.get_compiler('cpp', native: true).find_library('z')
+  sleigh_lib = static_library('r2gui-sleigh-native', ghidra_sources,
+    native: true, include_directories: ghidra_inc, dependencies: sleigh_zlib,
+    override_options: ['cpp_std=c++14', 'optimization=1'], install: false)
+endif
+sleighc = executable('r2gui-sleighc', ghidra_compiler,
+  native: meson.is_cross_build(), link_with: sleigh_lib, dependencies: sleigh_zlib,
+  include_directories: ghidra_inc, override_options: ['cpp_std=c++14'], install: false)
+
+processors = native_dir / 'src/Processors'
+# The upstream WebAssembly spec still uses the older XML SLA format and
+# does not compile with this release's native Sleigh compiler.
+processor_names = ['x86', 'ARM', 'AARCH64', 'Dalvik']
+r2gui_sleigh = custom_target('r2gui-sleigh',
+  output: ['r2gui_sleigh.S', 'r2gui_sleigh_data.h', 'r2gui_sleigh.bin'],
+  command: [python, files('bundle_sleigh.py'), sleighc,
+    meson.current_source_dir() / processors, '@OUTPUT0@', '@OUTPUT1@', '@OUTPUT2@'] + processor_names)
+
+r2gui_cpp_link_args = []
+if host_machine.system() == 'android'
+  # The C++ archive selects the C++ driver by inference. An explicit
+  # link_language would also make Meson append a shared -lc++ dependency.
+  r2gui_cpp_link_args += ['-static-libstdc++', '-Wl,-z,max-page-size=16384']
+elif host_machine.system() == 'linux'
+  # Flutter exports its own libunwind symbols. Keep the C++ runtime and its
+  # unwinder together inside libr2gui so exceptions cannot bind to Flutter.
+  # The bridge's version script makes the statically linked symbols local.
+  r2gui_cpp_link_args += ['-static-libstdc++', '-static-libgcc']
+endif

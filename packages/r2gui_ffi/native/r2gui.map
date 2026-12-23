@@ -1,0 +1,11 @@
+/* Keep the radare2 and third-party implementation symbols out of the ABI. */
+{
+    global:
+        r2gui_version;
+        r2gui_status_message;
+        r2gui_run_file;
+        r2gui_run_file_with_tmpdir;
+        r2gui_buffer_free;
+    local:
+        *;
+};

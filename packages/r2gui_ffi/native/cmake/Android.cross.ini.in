@@ -1,0 +1,21 @@
+# Meson compiles device code with the NDK's API-specific driver. Generators
+# marked native by upstream (such as sdb) still use the Linux host compiler.
+[binaries]
+c = '@R2GUI_NDK_BIN@/@R2GUI_NDK_TRIPLE@@R2GUI_ANDROID_API@-clang'
+cpp = '@R2GUI_NDK_BIN@/@R2GUI_NDK_TRIPLE@@R2GUI_ANDROID_API@-clang++'
+ar = '@R2GUI_NDK_BIN@/llvm-ar'
+strip = '@R2GUI_NDK_BIN@/llvm-strip'
+
+[properties]
+needs_exe_wrapper = true
+# Prevent discovery of Arch Linux libraries through the host pkg-config.
+pkg_config_libdir = []
+
+[host_machine]
+system = 'android'
+cpu_family = '@R2GUI_ANDROID_CPU@'
+cpu = '@R2GUI_ANDROID_CPU@'
+endian = 'little'
+
+[built-in options]
+c_link_args = ['-Wl,-z,max-page-size=16384']

@@ -1,0 +1,12 @@
+name: r2gui_ffi
+description: Embedded radare2 for R2Gui on Android and Linux.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  code_assets: ^2.2.0
+  ffi: ^2.2.0
+  hooks: ^2.2.0
