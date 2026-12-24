@@ -62,6 +62,10 @@ abstract final class Radare2 {
       'aa',
       'aflj',
       'izzj',
+      'axlj',
+      'ilj',
+      'irj',
+      'isj',
     ]);
     return Isolate.run(
       () => BinaryAnalysis.fromRadare2(
@@ -73,6 +77,10 @@ abstract final class Radare2 {
         exportsJson: results[6],
         functionsJson: results[8],
         stringsJson: results[9],
+        referencesJson: results[10],
+        librariesJson: results[11],
+        relocationsJson: results[12],
+        symbolsJson: results[13],
       ),
     );
   }

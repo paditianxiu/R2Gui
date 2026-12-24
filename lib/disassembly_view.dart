@@ -81,9 +81,14 @@ class DisassemblyView extends StatelessWidget {
                 ),
                 Expanded(
                   child: SelectionArea(
-                    child: ListView.builder(
-                      primary: false,
+                    child: M3EList.scrollable(
                       itemCount: instructions.length,
+                      outerRadius: 0,
+                      innerRadius: 0,
+                      gap: 0,
+                      colorBuilder: (index) => index.isEven
+                          ? colors.surfaceContainerLow
+                          : colors.surfaceContainer,
                       itemBuilder: (context, index) {
                         final instruction = instructions[index];
                         final assembly = instruction.assembly.trim();
@@ -91,71 +96,65 @@ class DisassemblyView extends StatelessWidget {
                         final mnemonic = separator < 0
                             ? assembly
                             : assembly.substring(0, separator);
-                        return ColoredBox(
-                          color: index.isEven
-                              ? colors.surfaceContainerLow
-                              : colors.surfaceContainer,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: _gutter,
-                              vertical: 7,
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: addressWidth,
-                                  child: Text(
-                                    '0x${instruction.address.toRadixString(16)}',
-                                    style: addressStyle,
-                                  ),
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: _gutter,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: addressWidth,
+                                child: Text(
+                                  '0x${instruction.address.toRadixString(16)}',
+                                  style: addressStyle,
                                 ),
-                                const SizedBox(width: _gutter),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text.rich(
-                                        TextSpan(
-                                          style: codeStyle.copyWith(
-                                            color: colors.onSurface,
+                              ),
+                              const SizedBox(width: _gutter),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text.rich(
+                                      TextSpan(
+                                        style: codeStyle.copyWith(
+                                          color: colors.onSurface,
+                                        ),
+                                        children: [
+                                          TextSpan(
+                                            text: mnemonic,
+                                            style: TextStyle(
+                                              color: colors.tertiary,
+                                              fontWeight: FontWeight.w600,
+                                            ),
                                           ),
-                                          children: [
+                                          if (separator >= 0)
                                             TextSpan(
-                                              text: mnemonic,
-                                              style: TextStyle(
-                                                color: colors.tertiary,
-                                                fontWeight: FontWeight.w600,
+                                              text: assembly.substring(
+                                                separator,
                                               ),
                                             ),
-                                            if (separator >= 0)
-                                              TextSpan(
-                                                text: assembly.substring(
-                                                  separator,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
+                                        ],
                                       ),
-                                      if (!wide && instruction.bytes.isNotEmpty)
-                                        Text(
-                                          instruction.bytes,
-                                          style: bytesStyle,
-                                        ),
-                                    ],
+                                    ),
+                                    if (!wide && instruction.bytes.isNotEmpty)
+                                      Text(
+                                        instruction.bytes,
+                                        style: bytesStyle,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (wide)
+                                SizedBox(
+                                  width: 144,
+                                  child: Text(
+                                    instruction.bytes,
+                                    style: bytesStyle,
                                   ),
                                 ),
-                                if (wide)
-                                  SizedBox(
-                                    width: 144,
-                                    child: Text(
-                                      instruction.bytes,
-                                      style: bytesStyle,
-                                    ),
-                                  ),
-                              ],
-                            ),
+                            ],
                           ),
                         );
                       },

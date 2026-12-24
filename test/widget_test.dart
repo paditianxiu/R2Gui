@@ -1,5 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,6 +44,7 @@ void main() {
       exportsJson: '[]',
       functionsJson: '[{"addr":"0x1000","name":"entry0","size":"0xc"}]',
       stringsJson: '[]',
+      referencesJson: '[{"from":"0x1004","addr":"0x2000","type":"CALL","perm":"EXEC","name":"entry0","refname":"target"}]',
     );
     final requests = <BigInt?>[];
     await tester.pumpWidget(
@@ -244,6 +248,175 @@ void main() {
     expect(find.text('1 个函数'), findsOneWidget);
   });
 
+  testWidgets('The structure page searches and expands binary sections', (
+    tester,
+  ) async {
+    final analysis = BinaryAnalysis.fromRadare2(
+      infoJson: '{"core":{"format":"elf64","type":"DYN"},"bin":{"arch":"arm","bits":64,"os":"android","endian":"little"}}',
+      sectionsJson: '[{"name":".text","vaddr":"0x1000","paddr":"0x400","size":"0x80","perm":"r-x"},{"name":".fini_array","vaddr":"0x2000","paddr":"0x800","size":"0x10","perm":"rw-"}]',
+      segmentsJson: '[]',
+      entriesJson: '[]',
+      importsJson: '[]',
+      exportsJson: '[]',
+      functionsJson: '[]',
+      stringsJson: '[]',
+      referencesJson: '[]',
+    );
+    await tester.pumpWidget(
+      M3EMaterialApp(
+        data: M3EThemeData.light(),
+        home: Scaffold(
+          body: StructureView(analysis: analysis, filename: 'libsample.so'),
+        ),
+      ),
+    );
+    expect(
+      find.text('libsample.so  ·  AArch64  ·  ELF64  ·  小端  ·  DYN'),
+      findsOneWidget,
+    );
+    expect(find.text('节区'), findsOneWidget);
+    await tester.tap(find.text('节区'));
+    await tester.pumpAndSettle();
+    expect(find.text('.text'), findsOneWidget);
+    await tester.enterText(find.byType(M3ETextField), 'fini_array');
+    await tester.pumpAndSettle();
+    expect(find.text('.fini_array'), findsOneWidget);
+    expect(find.text('.text'), findsNothing);
+  });
+
+  testWidgets(
+    'A string tap shows its cross-references in an M3E bottom sheet',
+    (tester) async {
+      final analysis = BinaryAnalysis.fromRadare2(
+        infoJson: '{"core":{"format":"elf64"}}',
+        sectionsJson: '[]',
+        segmentsJson: '[]',
+        entriesJson: '[]',
+        importsJson: '[]',
+        exportsJson: '[]',
+        functionsJson: '[]',
+        stringsJson: '[{"string":"welcome","section":".rodata","vaddr":"0x2000","length":7}]',
+        referencesJson: '[{"from":"0x1040","addr":"0x2000","type":"CALL","perm":"EXEC","name":"caller","refname":"target"},{"from":"0x1080","addr":"0x20c0","type":"READ","perm":"READ","name":"reader","refname":"message"}]',
+      );
+      BigInt? opened;
+      await tester.pumpWidget(
+        M3EMaterialApp(
+          data: M3EThemeData.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => StringView(
+                strings: analysis.strings,
+                onTapAddress: (address, label) => showReferenceSheet(
+                  context,
+                  title: '字符串引用 · $label',
+                  references: analysis.references.where(
+                    (reference) =>
+                        reference.source == address ||
+                        reference.target == address,
+                  ),
+                  onOpenAddress: (address) => opened = address,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('welcome'));
+      await tester.pumpAndSettle();
+      expect(find.text('字符串引用 · welcome'), findsOneWidget);
+      expect(find.text('caller → target'), findsOneWidget);
+      final sheetField = find.byType(M3ETextField).last;
+      await tester.enterText(sheetField, 'message');
+      await tester.pumpAndSettle();
+      expect(find.text('0 条交叉引用'), findsOneWidget);
+      expect(find.text('没有匹配的交叉引用'), findsOneWidget);
+      await tester.enterText(sheetField, 'target');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('caller → target'));
+      await tester.pumpAndSettle();
+      expect(opened, BigInt.from(0x1040));
+    },
+  );
+
+  testWidgets('Android function long press opens its cross-reference sheet', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final analysis = BinaryAnalysis.fromRadare2(
+      infoJson: '{"core":{"format":"elf64"}}',
+      sectionsJson: '[]',
+      segmentsJson: '[]',
+      entriesJson: '[]',
+      importsJson: '[]',
+      exportsJson: '[]',
+      functionsJson: '[{"addr":"0x1000","name":"caller","size":"0x20"}]',
+      stringsJson: '[]',
+      referencesJson: '[{"from":"0x1004","addr":"0x2000","type":"CALL","perm":"EXEC","name":"caller","refname":"target"}]',
+    );
+    await tester.pumpWidget(
+      M3EMaterialApp(
+        data: M3EThemeData.light(),
+        home: Scaffold(
+          body: FunctionView(
+            active: false,
+            analysis: analysis,
+            readCode: (_) async => FunctionCode(
+              text: (disassembly: '', decompilation: ''),
+              instructions: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.longPressAt(
+      tester.getCenter(find.byKey(ValueKey(BigInt.from(0x1000)))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('函数引用 · caller'), findsOneWidget);
+    expect(find.text('caller → target'), findsOneWidget);
+  });
+
+  testWidgets('Linux function right click opens its cross-reference sheet', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final analysis = BinaryAnalysis.fromRadare2(
+      infoJson: '{"core":{"format":"elf64"}}',
+      sectionsJson: '[]',
+      segmentsJson: '[]',
+      entriesJson: '[]',
+      importsJson: '[]',
+      exportsJson: '[]',
+      functionsJson: '[{"addr":"0x1000","name":"caller","size":"0x20"}]',
+      stringsJson: '[]',
+      referencesJson: '[{"from":"0x1004","addr":"0x2000","type":"CALL","perm":"EXEC","name":"caller","refname":"target"}]',
+    );
+    await tester.pumpWidget(
+      M3EMaterialApp(
+        data: M3EThemeData.light(),
+        home: Scaffold(
+          body: FunctionView(
+            active: false,
+            analysis: analysis,
+            readCode: (_) async => FunctionCode(
+              text: (disassembly: '', decompilation: ''),
+              instructions: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tapAt(
+      tester.getCenter(find.byKey(ValueKey(BigInt.from(0x1000)))),
+      buttons: kSecondaryButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('函数引用 · caller'), findsOneWidget);
+    expect(find.text('caller → target'), findsOneWidget);
+  });
+
   test('The FFI returns analysis and bundled r2ghidra decompilation for a Linux ELF', () async {
     final path = Platform.resolvedExecutable;
     final binary = await Radare2.analyzeFile(path);
@@ -251,6 +424,9 @@ void main() {
     expect(binary.sections, isNotEmpty);
     expect(binary.strings, isNotEmpty);
     expect(binary.functions, isNotEmpty);
+    expect(binary.references, isNotEmpty);
+    expect(binary.libraries, isNotEmpty);
+    expect(binary.symbols, isNotEmpty);
     final code = await Radare2.readCode(path, address: binary.entries.first);
     expect(code.disassembly.trim(), isNotEmpty);
     expect(code.decompilation, contains('{'));

@@ -70,6 +70,7 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
   bool _analyzing = false;
   String? _error;
   int _page = 0;
+  BigInt? _functionAddress;
 
   Future<void> _open() async {
     if (_opening) return;
@@ -92,6 +93,7 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
         _filename = picked.name;
         _analysis = analysis;
         _page = 0;
+        _functionAddress = null;
       });
       candidate = null;
       if (previous != null) unawaited(previous.close());
@@ -134,7 +136,12 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
         titleText: 'R2Gui',
         backgroundColor: theme.colorScheme.surfaceContainerLowest,
         actions: [
-          if (analysis != null || _opening)
+          if (analysis != null && _opening)
+            const M3ELoadingIndicator(
+              variant: M3ELoadingIndicatorVariant.contained,
+              semanticLabel: '正在分析文件',
+            )
+          else if (analysis != null)
             M3EButton.tonal(
               icon: const Icon(M3EIcons.folder_open_rounded),
               label: const Text('打开文件'),
@@ -147,8 +154,6 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
         top: false,
         child: Column(
           children: [
-            if (_analyzing)
-              const M3EProgressIndicator.linearWavy(semanticsLabel: '正在分析文件'),
             if (_error case final error?)
               MaterialBanner(
                 content: SelectableText(error),
@@ -161,7 +166,6 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
                 ],
               ),
             if (analysis != null && file != null) ...[
-              FileHeader(name: _filename!, analysis: analysis),
               M3ETabs(
                 selectedIndex: _page,
                 onTabSelected: (page) => setState(() => _page = page),
@@ -182,11 +186,16 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
                 child: IndexedStack(
                   index: _page,
                   children: [
-                    StructureView(key: ValueKey((file, 0)), analysis: analysis),
+                    StructureView(
+                      key: ValueKey((file, 0)),
+                      analysis: analysis,
+                      filename: _filename!,
+                    ),
                     FunctionView(
-                      key: ValueKey((file, 1)),
+                      key: ValueKey((file, 1, _functionAddress)),
                       analysis: analysis,
                       active: _page == 1,
+                      initialAddress: _functionAddress,
                       readCode: (address) => file.run(
                         (path) =>
                             Radare2.readFunctionCode(path, address: address),
@@ -195,6 +204,16 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
                     StringView(
                       key: ValueKey((file, 2)),
                       strings: analysis.strings,
+                      onTapAddress: (address, label) => showReferenceSheet(
+                        context,
+                        title: '字符串引用 · $label',
+                        references: analysis.references.where(
+                          (reference) =>
+                              reference.source == address ||
+                              reference.target == address,
+                        ),
+                        onOpenAddress: _openFunctionAt,
+                      ),
                     ),
                   ],
                 ),
@@ -207,6 +226,13 @@ class _AnalysisWorkspaceState extends State<AnalysisWorkspace> {
         ),
       ),
     );
+  }
+
+  void _openFunctionAt(BigInt address) {
+    setState(() {
+      _page = 1;
+      _functionAddress = address;
+    });
   }
 }
 
@@ -230,57 +256,61 @@ class _StartView extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 530),
-              child: M3ECard(
-                variant: M3ECardVariant.filled,
+              child: M3EShapeContainer(
                 color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(36),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 28,
-                  vertical: 42,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 78,
-                      height: 78,
-                      decoration: BoxDecoration(
+                kind: M3EShapeKind.gem,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 30,
+                    vertical: 50,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      M3EShapeContainer(
+                        width: 78,
+                        height: 78,
                         color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(28),
+                        kind: M3EShapeKind.cookie12Sided,
+                        child: Icon(
+                          M3EIcons.memory_rounded,
+                          size: 42,
+                          color: colors.onPrimaryContainer,
+                        ),
                       ),
-                      child: Icon(
-                        M3EIcons.memory_rounded,
-                        size: 42,
-                        color: colors.onPrimaryContainer,
+                      const SizedBox(height: 24),
+                      Text(
+                        '二进制分析',
+                        style: theme.textTheme.headlineMedium,
+                        textAlign: TextAlign.center,
                       ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      '二进制分析',
-                      style: theme.textTheme.headlineMedium,
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      !Radare2.isSupported
-                          ? '支持 Linux 和 Android。'
-                          : analyzing
-                          ? '正在读取结构并识别函数和字符串…'
-                          : '打开本地文件，查看结构、函数和字符串。',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
+                      const SizedBox(height: 8),
+                      Text(
+                        !Radare2.isSupported
+                            ? '支持 Linux 和 Android。'
+                            : analyzing
+                            ? '正在读取结构并识别函数和字符串…'
+                            : '打开本地文件，查看结构、函数和字符串。',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 24),
-                    if (Radare2.isSupported)
-                      M3EButton.filled(
-                        key: const ValueKey('open-file'),
-                        icon: const Icon(M3EIcons.folder_open_rounded),
-                        label: const Text('打开文件'),
-                        onPressed: openFile,
-                      ),
-                  ],
+                      const SizedBox(height: 24),
+                      if (Radare2.isSupported)
+                        analyzing
+                            ? const M3ELoadingIndicator(
+                                variant: M3ELoadingIndicatorVariant.contained,
+                                semanticLabel: '正在分析文件',
+                              )
+                            : M3EButton.filled(
+                                key: const ValueKey('open-file'),
+                                icon: const Icon(M3EIcons.folder_open_rounded),
+                                label: const Text('打开文件'),
+                                onPressed: openFile,
+                              ),
+                    ],
+                  ),
                 ),
               ),
             ),

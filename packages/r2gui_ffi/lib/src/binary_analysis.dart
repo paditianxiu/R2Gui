@@ -12,6 +12,24 @@ typedef BinaryRegion = ({
 /// An imported or exported symbol and its optional virtual address.
 typedef BinarySymbol = ({String name, String type, BigInt? address});
 
+/// A relocation entry in the binary's relocation table.
+typedef BinaryRelocation = ({
+  String type,
+  BigInt? address,
+  BigInt? offset,
+  bool isIfunc,
+});
+
+/// A reference from [source] to [target] recorded by radare2 analysis.
+typedef BinaryReference = ({
+  BigInt source,
+  BigInt target,
+  String type,
+  String permission,
+  String sourceName,
+  String targetName,
+});
+
 /// A function discovered by radare2's analysis pass.
 typedef BinaryFunction = ({String name, BigInt address, int size});
 
@@ -36,10 +54,26 @@ final class BinaryAnalysis {
     required String exportsJson,
     required String functionsJson,
     required String stringsJson,
+    required String referencesJson,
+    String librariesJson = '[]',
+    String relocationsJson = '[]',
+    String symbolsJson = '[]',
   }) : sections = _list(sectionsJson).map(_region).toList(growable: false),
        segments = _list(segmentsJson).map(_region).toList(growable: false),
        imports = _list(importsJson).map(_symbol).toList(growable: false),
        exports = _list(exportsJson).map(_symbol).toList(growable: false),
+       libraries = _strings(librariesJson),
+       relocations = _list(relocationsJson)
+           .map(
+             (row) => (
+               type: _text(row['type']),
+               address: _address(row['vaddr']),
+               offset: _address(row['paddr']),
+               isIfunc: row['is_ifunc'] == true,
+             ),
+           )
+           .toList(growable: false),
+       symbols = _list(symbolsJson).map(_symbol).toList(growable: false),
        entries = [
          for (final row in _list(entriesJson)) ?_address(row['vaddr']),
        ],
@@ -62,6 +96,19 @@ final class BinaryAnalysis {
              offset: _address(row['paddr']),
              length: _size(row['length']),
            ),
+       ],
+       references = [
+         for (final row in _list(referencesJson))
+           if (_address(row['from']) case final source?)
+             if (_address(row['addr']) case final target?)
+               (
+                 source: source,
+                 target: target,
+                 type: _text(row['type']).trim(),
+                 permission: _text(row['perm']).trim(),
+                 sourceName: _text(row['name']).trim(),
+                 targetName: _text(row['refname']).trim(),
+               ),
        ] {
     final info = jsonDecode(infoJson) as Map<String, dynamic>;
     final core = _map(info['core']);
@@ -88,8 +135,12 @@ final class BinaryAnalysis {
   final List<BigInt> entries;
   final List<BinarySymbol> imports;
   final List<BinarySymbol> exports;
+  final List<String> libraries;
+  final List<BinaryRelocation> relocations;
+  final List<BinarySymbol> symbols;
   final List<BinaryFunction> functions;
   final List<BinaryString> strings;
+  final List<BinaryReference> references;
 }
 
 /// Code for an individual function or the file's initial seek position.
@@ -233,6 +284,12 @@ Map<String, dynamic> _map(Object? value) =>
 Iterable<Map<String, dynamic>> _list(String value) => value.trim().isEmpty
     ? const []
     : (jsonDecode(value) as List<dynamic>).whereType<Map<String, dynamic>>();
+
+List<String> _strings(String value) => value.trim().isEmpty
+    ? const []
+    : (jsonDecode(value) as List<dynamic>).whereType<String>().toList(
+        growable: false,
+      );
 
 BinaryRegion _region(Map<String, dynamic> row) => (
   name: _text(row['name']),

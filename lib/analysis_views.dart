@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -26,8 +30,6 @@ class FileHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final metadata = [
       analysis.format.toUpperCase(),
       if (analysis.architecture.isNotEmpty)
@@ -38,151 +40,195 @@ class FileHeader extends StatelessWidget {
       if (analysis.operatingSystem.isNotEmpty) analysis.operatingSystem,
       _bytes(analysis.size),
     ];
-    return Container(
-      width: double.infinity,
-      color: colors.surfaceContainerLowest,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colors.primaryContainer,
-              borderRadius: BorderRadius.circular(17),
-            ),
-            child: Icon(
-              M3EIcons.insert_drive_file_outlined,
-              color: colors.onPrimaryContainer,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: theme.textTheme.headlineSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  metadata.join('  /  '),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: M3EListItem(
+        headline: name,
+        supportingText: metadata.join('  ·  '),
+        leading: M3EListAvatar(
+          child: Icon(M3EIcons.insert_drive_file_outlined),
+        ),
       ),
     );
   }
 }
 
 class StructureView extends StatefulWidget {
-  const StructureView({super.key, required this.analysis});
+  const StructureView({
+    super.key,
+    required this.analysis,
+    required this.filename,
+  });
 
   final BinaryAnalysis analysis;
+  final String filename;
 
   @override
   State<StructureView> createState() => _StructureViewState();
 }
 
 class _StructureViewState extends State<StructureView> {
-  int _category = 0;
+  String _query = '';
+  late List<_StructureGroup> _groups;
+  final Map<String, int> _visibleItemCounts = {};
+  Timer? _filterTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _groups = _buildGroups(widget.analysis);
+  }
+
+  @override
+  void didUpdateWidget(StructureView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.analysis != widget.analysis) {
+      _groups = _buildGroups(widget.analysis);
+      _visibleItemCounts.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _filterTimer?.cancel();
+    super.dispose();
+  }
+
+  void _search(String value) {
+    _filterTimer?.cancel();
+    _filterTimer = Timer(const Duration(milliseconds: 140), () {
+      if (!mounted) return;
+      setState(() {
+        _query = value.trim().toLowerCase();
+        _visibleItemCounts.clear();
+      });
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final analysis = widget.analysis;
-    final regions = _category == 0 ? analysis.sections : analysis.segments;
-    final symbols = _category == 2 ? analysis.imports : analysis.exports;
-    final counts = [
-      analysis.sections.length,
-      analysis.segments.length,
-      analysis.imports.length,
-      analysis.exports.length,
+    final query = _query;
+    final visibleGroups =
+        <
+          ({
+            _StructureGroup group,
+            List<_StructureEntry> entries,
+            int totalCount,
+          })
+        >[];
+    for (final group in _groups) {
+      final limit = _visibleItemCounts[group.title] ?? 100;
+      if (query.isEmpty) {
+        if (group.items.isNotEmpty) {
+          visibleGroups.add((
+            group: group,
+            entries: group.items.take(limit).toList(growable: false),
+            totalCount: group.items.length,
+          ));
+        }
+        continue;
+      }
+
+      var totalCount = 0;
+      final entries = <_StructureEntry>[];
+      for (final entry in group.items) {
+        if (!entry.searchText.contains(query)) continue;
+        totalCount++;
+        if (entries.length < limit) entries.add(entry);
+      }
+      if (entries.isNotEmpty) {
+        visibleGroups.add((
+          group: group,
+          entries: entries,
+          totalCount: totalCount,
+        ));
+      }
+    }
+    final architecture = analysis.architecture == 'arm' && analysis.bits == 64
+        ? 'AArch64'
+        : analysis.architecture;
+    final metadata = [
+      if (widget.filename.isNotEmpty) widget.filename,
+      if (architecture.isNotEmpty) architecture,
+      if (analysis.format.isNotEmpty) analysis.format.toUpperCase(),
+      if (analysis.endian.isNotEmpty)
+        analysis.endian == 'little' ? '小端' : analysis.endian,
+      if (analysis.fileType.isNotEmpty) analysis.fileType,
     ];
-    const labels = ['节区', '段', '导入', '导出'];
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-          child: M3ECard(
-            variant: M3ECardVariant.filled,
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: double.infinity,
-              child: Wrap(
-                spacing: 28,
-                runSpacing: 12,
-                children: [
-                  _Fact(
-                    '文件类型',
-                    analysis.fileType.isEmpty
-                        ? analysis.format
-                        : analysis.fileType,
-                  ),
-                  _Fact('字节序', analysis.endian.isEmpty ? '—' : analysis.endian),
-                  _Fact(
-                    '入口点',
-                    analysis.entries.isEmpty
-                        ? '—'
-                        : _hex(analysis.entries.first),
-                  ),
-                  if (analysis.entries.length > 1)
-                    _Fact('入口点数量', '${analysis.entries.length}'),
-                ],
-              ),
-            ),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: M3ETextField(
+            label: '搜索名称、VA 或 OFF',
+            leading: const Icon(M3EIcons.search_rounded),
+            showClearButton: true,
+            onChanged: _search,
           ),
         ),
-        M3ETabs(
-          tabs: [
-            for (var i = 0; i < labels.length; i++)
-              M3ETab(label: '${labels[i]} ${counts[i]}'),
-          ],
-          selectedIndex: _category,
-          onTabSelected: (index) => setState(() => _category = index),
-          variant: M3ETabsVariant.secondary,
-        ),
+        if (metadata.isNotEmpty)
+          Container(
+            width: double.infinity,
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            child: Text(
+              metadata.join('  ·  '),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
         Expanded(
-          child: counts[_category] == 0
-              ? Center(child: Text('没有${labels[_category]}记录'))
-              : ListView.builder(
-                  key: ValueKey(_category),
-                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-                  itemCount: counts[_category],
+          child: visibleGroups.isEmpty
+              ? const Center(child: Text('没有匹配的结构记录'))
+              : M3EList.scrollable(
+                  key: ValueKey(query),
+                  itemCount: visibleGroups.length,
+                  listPadding: const EdgeInsets.fromLTRB(10, 4, 10, 12),
                   itemBuilder: (context, index) {
-                    if (_category < 2) {
-                      final row = regions[index];
-                      return ListTile(
-                        title: Text(
-                          row.name.isEmpty ? '未命名' : row.name,
-                          style: _mono,
+                    final result = visibleGroups[index];
+                    final group = result.group;
+                    final entries = result.entries;
+                    final limit = _visibleItemCounts[group.title] ?? 100;
+                    final itemCount = entries.length;
+                    final hasMore = itemCount < result.totalCount;
+                    return M3EListItem(
+                      headline: group.title,
+                      leading: Icon(group.icon),
+                      trailingText: '${result.totalCount}',
+                      expanded: M3EExpandableExpanded.list(
+                        M3EList(
+                          embedded: true,
+                          itemCount: itemCount + (hasMore ? 1 : 0),
+                          onTap: hasMore
+                              ? (itemIndex) {
+                                  if (itemIndex != itemCount) return;
+                                  setState(() {
+                                    _visibleItemCounts[group.title] =
+                                        limit + 100;
+                                  });
+                                }
+                              : null,
+                          emptyBuilder: const Padding(
+                            padding: EdgeInsets.all(18),
+                            child: Text('没有记录'),
+                          ),
+                          itemBuilder: (context, itemIndex) {
+                            if (itemIndex == itemCount) {
+                              return M3EListItem(
+                                headline: '加载更多',
+                                supportingText:
+                                    '已显示 $itemCount / ${result.totalCount} 条',
+                              );
+                            }
+                            final entry = entries[itemIndex];
+                            return M3EListItem(
+                              headline: entry.headline,
+                              supportingText: entry.supportingText,
+                              trailingText: entry.trailingText,
+                            );
+                          },
                         ),
-                        subtitle: Text(
-                          'VA ${_hex(row.address)}  ·  文件偏移 ${_hex(row.offset)}',
-                          style: _mono,
-                        ),
-                        trailing: Text(
-                          '${row.permissions}\n${_bytes(row.size)}',
-                          textAlign: TextAlign.end,
-                        ),
-                      );
-                    }
-                    final row = symbols[index];
-                    return ListTile(
-                      title: Text(
-                        row.name.isEmpty ? '未命名' : row.name,
-                        style: _mono,
                       ),
-                      subtitle: row.address == null
-                          ? null
-                          : Text(_hex(row.address), style: _mono),
-                      trailing: Text(row.type),
                     );
                   },
                 ),
@@ -190,38 +236,135 @@ class _StructureViewState extends State<StructureView> {
       ],
     );
   }
+
+  List<_StructureGroup> _buildGroups(BinaryAnalysis analysis) {
+    final arraySections = analysis.sections.where(
+      (region) => region.name == '.init_array' || region.name == '.fini_array',
+    );
+    return [
+      _StructureGroup(
+        '节区',
+        M3EIcons.layers_rounded,
+        _regionEntries(
+          analysis.sections.where((region) => !arraySections.contains(region)),
+        ),
+      ),
+      _StructureGroup(
+        '程序段',
+        M3EIcons.view_list_rounded,
+        _regionEntries(analysis.segments),
+      ),
+      _StructureGroup(
+        '依赖库',
+        M3EIcons.library_books_rounded,
+        _textEntries(analysis.libraries),
+      ),
+      _StructureGroup(
+        '导入符号',
+        M3EIcons.download_rounded,
+        _symbolEntries(analysis.imports),
+      ),
+      _StructureGroup(
+        '符号表',
+        M3EIcons.sell_rounded,
+        _symbolEntries(analysis.symbols),
+      ),
+      _StructureGroup(
+        '重定位',
+        M3EIcons.link_rounded,
+        _relocationEntries(analysis.relocations),
+      ),
+      _StructureGroup(
+        '初始化数组',
+        M3EIcons.move_down_rounded,
+        _regionEntries(
+          arraySections.where((region) => region.name == '.init_array'),
+        ),
+      ),
+      _StructureGroup(
+        '终止数组',
+        M3EIcons.view_list_rounded,
+        _regionEntries(
+          arraySections.where((region) => region.name == '.fini_array'),
+        ),
+      ),
+    ];
+  }
+
+  List<_StructureEntry> _regionEntries(Iterable<BinaryRegion> regions) => [
+    for (final region in regions)
+      (
+        headline: region.name.isEmpty ? '未命名' : region.name,
+        supportingText:
+            'VA ${_hex(region.address)}  →  OFF ${_hex(region.offset)}',
+        trailingText: _bytes(region.size),
+        searchText:
+            '${region.name} VA ${_hex(region.address)} OFF ${_hex(region.offset)} ${region.permissions}'
+                .toLowerCase(),
+      ),
+  ];
+
+  List<_StructureEntry> _textEntries(Iterable<String> values) => [
+    for (final value in values)
+      (
+        headline: value,
+        supportingText: null,
+        trailingText: null,
+        searchText: value.toLowerCase(),
+      ),
+  ];
+
+  List<_StructureEntry> _symbolEntries(Iterable<BinarySymbol> symbols) => [
+    for (final symbol in symbols)
+      (
+        headline: symbol.name.isEmpty ? '未命名' : symbol.name,
+        supportingText: _hex(symbol.address),
+        trailingText: symbol.type,
+        searchText: '${symbol.name} ${_hex(symbol.address)} ${symbol.type}'
+            .toLowerCase(),
+      ),
+  ];
+
+  List<_StructureEntry> _relocationEntries(
+    Iterable<BinaryRelocation> relocations,
+  ) => [
+    for (final relocation in relocations)
+      (
+        headline: relocation.type.isEmpty ? '未知类型' : relocation.type,
+        supportingText:
+            'VA ${_hex(relocation.address)}  →  OFF ${_hex(relocation.offset)}',
+        trailingText: relocation.isIfunc ? 'IFUNC' : null,
+        searchText:
+            '${relocation.type} VA ${_hex(relocation.address)} OFF ${_hex(relocation.offset)}'
+                .toLowerCase(),
+      ),
+  ];
 }
 
-class _Fact extends StatelessWidget {
-  const _Fact(this.label, this.value);
+typedef _StructureEntry = ({
+  String headline,
+  String? supportingText,
+  String? trailingText,
+  String searchText,
+});
 
-  final String label;
-  final String value;
+class _StructureGroup {
+  const _StructureGroup(this.title, this.icon, this.items);
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(value, style: theme.textTheme.titleSmall),
-      ],
-    );
-  }
+  final String title;
+  final IconData icon;
+  final List<_StructureEntry> items;
 }
 
 class StringView extends StatefulWidget {
-  const StringView({super.key, required this.strings});
+  const StringView({
+    super.key,
+    required this.strings,
+    required this.onTapAddress,
+  });
 
   final List<BinaryString> strings;
+  final void Function(BigInt address, String label) onTapAddress;
 
   @override
   State<StringView> createState() => _StringViewState();
@@ -260,11 +403,15 @@ class _StringViewState extends State<StringView> {
         Expanded(
           child: entries.isEmpty
               ? Center(child: Text(_matches == null ? '没有找到字符串' : '没有匹配的字符串'))
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              : M3EList.scrollable(
+                  listPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   itemCount: entries.length,
-                  separatorBuilder: (context, index) =>
-                      const Divider(height: 1),
+                  onTap: (index) {
+                    final entry = entries[index];
+                    if (entry.address != null) {
+                      widget.onTapAddress(entry.address!, entry.value);
+                    }
+                  },
                   itemBuilder: (context, index) {
                     final entry = entries[index];
                     final details = [
@@ -273,21 +420,10 @@ class _StringViewState extends State<StringView> {
                       if (entry.encoding.isNotEmpty) entry.encoding,
                       '${entry.length} 字符',
                     ];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 9,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SelectableText(entry.value, style: _mono),
-                          Text(
-                            details.join('  ·  '),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
+                    return M3EListItem(
+                      headline: entry.value,
+                      supportingText: details.join('  ·  '),
+                      enabled: entry.address != null,
                     );
                   },
                 ),
@@ -297,16 +433,139 @@ class _StringViewState extends State<StringView> {
   }
 }
 
+Future<void> showReferenceSheet(
+  BuildContext context, {
+  required String title,
+  required Iterable<BinaryReference> references,
+  required ValueChanged<BigInt> onOpenAddress,
+}) {
+  return M3EBottomSheet.show<void>(
+    context,
+    initialValue: M3EBottomSheetValue.expanded,
+    expandToFullScreen: true,
+    builder: (context) => _ReferenceSheetContent(
+      title: title,
+      references: references.toList(growable: false),
+      onOpenAddress: onOpenAddress,
+    ),
+  );
+}
+
+class _ReferenceSheetContent extends StatefulWidget {
+  const _ReferenceSheetContent({
+    required this.title,
+    required this.references,
+    required this.onOpenAddress,
+  });
+
+  final String title;
+  final List<BinaryReference> references;
+  final ValueChanged<BigInt> onOpenAddress;
+
+  @override
+  State<_ReferenceSheetContent> createState() => _ReferenceSheetContentState();
+}
+
+class _ReferenceSheetContentState extends State<_ReferenceSheetContent> {
+  List<BinaryReference>? _matches;
+
+  void _filter(String input) {
+    final query = input.trim().toLowerCase();
+    setState(() {
+      _matches = query.isEmpty
+          ? null
+          : widget.references
+                .where(
+                  (reference) => [
+                    reference.sourceName,
+                    reference.targetName,
+                    reference.type,
+                    reference.permission,
+                    _hex(reference.source),
+                    _hex(reference.target),
+                  ].any((value) => value.toLowerCase().contains(query)),
+                )
+                .toList(growable: false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final references = _matches ?? widget.references;
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+            child: Text(
+              widget.title,
+              maxLines: 1,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          _FilterField(
+            label: '搜索地址、符号或引用类型',
+            count: '${references.length} 条交叉引用',
+            onChanged: _filter,
+          ),
+          Expanded(
+            child: references.isEmpty
+                ? Center(
+                    child: Text(_matches == null ? '没有找到交叉引用' : '没有匹配的交叉引用'),
+                  )
+                : M3EList.scrollable(
+                    itemCount: references.length,
+                    listPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    onTap: (index) => _open(references[index].source),
+                    itemBuilder: (context, index) {
+                      final reference = references[index];
+                      final sourceLabel = reference.sourceName.isEmpty
+                          ? _hex(reference.source)
+                          : reference.sourceName;
+                      final targetLabel = reference.targetName.isEmpty
+                          ? _hex(reference.target)
+                          : reference.targetName;
+                      return M3EListItem(
+                        leading: const Icon(M3EIcons.call_made_rounded),
+                        headline: '$sourceLabel → $targetLabel',
+                        supportingText:
+                            '${_hex(reference.source)} → ${_hex(reference.target)}'
+                            '  ·  ${reference.type.isEmpty ? '未知类型' : reference.type}'
+                            '${reference.permission.isEmpty ? '' : ' · ${reference.permission}'}',
+                        trailing: IconButton(
+                          tooltip: '查看引用位置',
+                          icon: const Icon(M3EIcons.arrow_forward_rounded),
+                          onPressed: () => _open(reference.source),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _open(BigInt address) {
+    Navigator.of(context).pop();
+    widget.onOpenAddress(address);
+  }
+}
+
 class FunctionView extends StatefulWidget {
   const FunctionView({
     super.key,
     required this.analysis,
     required this.active,
+    this.initialAddress,
     required this.readCode,
   });
 
   final BinaryAnalysis analysis;
   final bool active;
+  final BigInt? initialAddress;
   final Future<FunctionCode> Function(BigInt?) readCode;
 
   @override
@@ -327,11 +586,25 @@ class _FunctionViewState extends State<FunctionView> {
   void initState() {
     super.initState();
     final analysis = widget.analysis;
-    _selected =
-        analysis.functions
-            .where((f) => analysis.entries.contains(f.address))
-            .firstOrNull ??
-        analysis.functions.firstOrNull;
+    final initialAddress = widget.initialAddress;
+    _selected = initialAddress == null
+        ? analysis.functions
+                  .where((f) => analysis.entries.contains(f.address))
+                  .firstOrNull ??
+              analysis.functions.firstOrNull
+        : analysis.functions
+                  .where(
+                    (function) =>
+                        function.address <= initialAddress &&
+                        initialAddress <
+                            function.address + BigInt.from(function.size),
+                  )
+                  .firstOrNull ??
+              analysis.functions
+                  .where((function) => function.address <= initialAddress)
+                  .lastOrNull ??
+              analysis.functions.firstOrNull;
+    _showDetail = initialAddress != null && _selected != null;
   }
 
   @override
@@ -360,6 +633,31 @@ class _FunctionViewState extends State<FunctionView> {
     _showDetail = true;
   });
 
+  void _showFunctionReferences(BinaryFunction function) {
+    final start = function.address;
+    final end = start + BigInt.from(function.size);
+    showReferenceSheet(
+      context,
+      title: '函数引用 · ${function.name.isEmpty ? _hex(start) : function.name}',
+      references: widget.analysis.references.where((reference) {
+        bool contains(BigInt address) =>
+            address == start ||
+            (function.size > 0 && start <= address && address < end);
+        return contains(reference.source) || contains(reference.target);
+      }),
+      onOpenAddress: (address) {
+        final caller = widget.analysis.functions
+            .where(
+              (candidate) =>
+                  candidate.address <= address &&
+                  address < candidate.address + BigInt.from(candidate.size),
+            )
+            .firstOrNull;
+        if (caller != null) _pick(caller);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -386,6 +684,7 @@ class _FunctionViewState extends State<FunctionView> {
 
   Widget _buildList() {
     final functions = _matches ?? widget.analysis.functions;
+    final selectedColor = Theme.of(context).colorScheme.secondaryContainer;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -398,33 +697,35 @@ class _FunctionViewState extends State<FunctionView> {
         Expanded(
           child: functions.isEmpty
               ? const Center(child: Text('没有匹配的函数'))
-              : ListView.builder(
+              : M3EList.scrollable(
                   itemCount: functions.length,
-                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+                  listPadding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+                  colorBuilder: (index) =>
+                      functions[index] == _selected ? selectedColor : null,
+                  onTap: (index) => _pick(functions[index]),
+                  onLongPress: defaultTargetPlatform == TargetPlatform.android
+                      ? (index) => _showFunctionReferences(functions[index])
+                      : null,
                   itemBuilder: (context, index) {
                     final function = functions[index];
-                    return ListTile(
-                      key: ValueKey(function.address),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onSecondaryTapUp:
+                          defaultTargetPlatform == TargetPlatform.linux
+                          ? (_) => _showFunctionReferences(function)
+                          : null,
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: M3EListItem(
+                          key: ValueKey(function.address),
+                          selected: function == _selected,
+                          headline: function.name.isEmpty
+                              ? _hex(function.address)
+                              : function.name,
+                          supportingText:
+                              '${_hex(function.address)}  ·  ${_bytes(function.size)}',
+                        ),
                       ),
-                      selected: function == _selected,
-                      selectedTileColor: Theme.of(context)
-                          .colorScheme
-                          .secondaryContainer,
-                      title: Text(
-                        function.name.isEmpty
-                            ? _hex(function.address)
-                            : function.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: _mono,
-                      ),
-                      subtitle: Text(
-                        '${_hex(function.address)}  ·  ${_bytes(function.size)}',
-                        style: _mono,
-                      ),
-                      onTap: () => _pick(function),
                     );
                   },
                 ),
