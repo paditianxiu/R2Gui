@@ -2,8 +2,6 @@
 
 R2Gui 在 Flutter 内嵌入 radare2，界面使用 Material 3 Expressive。用「打开文件」选择本机文件后，「结构」显示入口点、节区、段、导入和导出。「函数」和「字符串」支持搜索。函数页可切换反汇编、r2ghidra 的 C 伪代码和控制流图。Linux 上右键函数、Android 上长按函数，或单击字符串，可在 Material 3 Expressive 底部面板中查看交叉引用并跳转到来源函数。
 
-Android 文件选择器返回 `content://` URI 时，应用会流式创建私有临时副本，供后续函数分析使用。打开另一个文件或退出分析界面时，已排队的分析完成后会删除该副本。
-
 ![asm](/images/asm.png)
 
 ![c](/images/c.png)
