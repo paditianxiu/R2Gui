@@ -1,0 +1,356 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      flutter_version:
+        description: 'Flutter SDK version to use'
+        required: false
+        type: string
+        default: '3.50.3'
+      release_tag:
+        description: 'Optional tag (e.g. v1.0.0) to publish a GitHub Release on manual run; leave empty to only upload artifacts'
+        required: false
+        type: string
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+  ANDROID_NDK_VERSION: '30.0.16248370'
+
+jobs:
+  build-linux-x64:
+    runs-on: ubuntu-24.04
+    env:
+      CFLAGS: '-march=x86-64 -mtune=generic'
+      CXXFLAGS: '-march=x86-64 -mtune=generic'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            clang \
+            cmake \
+            g++ \
+            git \
+            libgtk-3-dev \
+            liblzma-dev \
+            meson \
+            ninja-build \
+            pkg-config \
+            python3 \
+            unzip \
+            xz-utils \
+            zip \
+            zlib1g-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter_version || env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Configure Flutter and fetch packages
+        run: |
+          flutter config --enable-linux-desktop
+          flutter --version
+          flutter pub get
+
+      - name: Cache radare2 and r2ghidra archives
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/r2gui_ffi/build/downloads
+          key: r2gui-native-downloads-${{ hashFiles('packages/r2gui_ffi/native/cmake/*Release.cmake') }}
+
+      - name: Build and verify generic x86-64 Linux bundle
+        run: ./tool/build-linux.sh
+
+      - name: Write verification summary
+        run: |
+          {
+            echo "### Linux x86-64 Build Verification"
+            echo ""
+            echo '```text'
+            ./tool/build-linux.sh --check build/linux/x64/release/bundle
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Upload Linux x86-64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: R2Gui-linux-x86_64
+          path: build/R2Gui-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            clang \
+            cmake \
+            g++ \
+            git \
+            libgtk-3-dev \
+            liblzma-dev \
+            meson \
+            ninja-build \
+            pkg-config \
+            python3 \
+            unzip \
+            xz-utils \
+            zip \
+            zlib1g-dev
+
+      - name: Cache Flutter SDK (Linux ARM64)
+        uses: actions/cache@v4
+        with:
+          path: ~/flutter
+          key: flutter-linux-arm64-${{ inputs.flutter_version || env.FLUTTER_VERSION }}
+
+      - name: Setup Flutter from Git and fetch packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLUTTER_VER="${{ inputs.flutter_version || env.FLUTTER_VERSION }}"
+          if [[ ! -x "$HOME/flutter/bin/flutter" ]]; then
+            git clone --depth 1 --branch "$FLUTTER_VER" https://github.com/flutter/flutter.git "$HOME/flutter"
+          fi
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+          "$HOME/flutter/bin/flutter" config --enable-linux-desktop
+          "$HOME/flutter/bin/flutter" --version
+          "$HOME/flutter/bin/flutter" pub get
+
+      - name: Cache radare2 and r2ghidra archives
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/r2gui_ffi/build/downloads
+          key: r2gui-native-downloads-${{ hashFiles('packages/r2gui_ffi/native/cmake/*Release.cmake') }}
+
+      - name: Build, verify, and archive Linux ARM64 bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          flutter build linux --release
+          bundle=build/linux/arm64/release/bundle
+          if [[ ! -x "$bundle/r2gui" || ! -f "$bundle/lib/libr2gui.so" ]]; then
+            printf 'Missing r2gui or libr2gui.so in %s\n' "$bundle" >&2
+            exit 1
+          fi
+
+          glibc_versions=()
+          for elf in "$bundle/r2gui" "$bundle"/lib/*.so*; do
+            [[ -f "$elf" ]] || continue
+            header=$(readelf --file-header "$elf")
+            if [[ "$header" != *'AArch64'* ]]; then
+              printf '%s: expected an AArch64 ELF\n' "$elf" >&2
+              exit 1
+            fi
+            if [[ "$elf" == "$bundle/lib/libr2gui.so" ]]; then
+              symbols=$(readelf --wide --dyn-syms "$elf")
+              if [[ "$symbols" =~ [[:blank:]]UND[[:blank:]]+(_Unwind_|__gxx_personality_v0) ]]; then
+                printf '%s: C++ exception symbols can bind to Flutter; rebuild the native library.\n' "$elf" >&2
+                exit 1
+              fi
+            fi
+            versions=$(readelf --wide --version-info "$elf")
+            while [[ "$versions" =~ GLIBC_([0-9]+(\.[0-9]+)+) ]]; do
+              glibc_versions+=("${BASH_REMATCH[1]}")
+              versions=${versions#*"${BASH_REMATCH[0]}"}
+            done
+          done
+
+          highest_glibc="unknown"
+          if (( ${#glibc_versions[@]} )); then
+            highest_glibc=$(printf '%s\n' "${glibc_versions[@]}" | sort -Vu | tail -1)
+          fi
+          printf 'Highest referenced glibc version: %s\n' "$highest_glibc"
+          {
+            echo "### Linux ARM64 Build Verification"
+            echo ""
+            echo '```text'
+            printf 'Highest referenced glibc version: %s\n' "$highest_glibc"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          tar -czf build/R2Gui-linux-arm64.tar.gz -C "$(dirname -- "$bundle")" "$(basename -- "$bundle")"
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Upload Linux ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: R2Gui-linux-arm64
+          path: build/R2Gui-linux-arm64.tar.gz
+          if-no-files-found: error
+
+  build-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Android native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            g++ \
+            git \
+            meson \
+            ninja-build \
+            pkg-config \
+            python3 \
+            unzip \
+            xz-utils \
+            zip \
+            zlib1g-dev
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter_version || env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install Android SDK components and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true)
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;$ANDROID_NDK_VERSION"
+
+      - name: Configure Flutter and fetch packages
+        run: |
+          flutter config --android-sdk "$ANDROID_HOME"
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter --version
+          flutter pub get
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*') }}
+          restore-keys: gradle-
+
+      - name: Cache radare2 and r2ghidra archives
+        uses: actions/cache@v4
+        with:
+          path: .dart_tool/hooks_runner/shared/r2gui_ffi/build/downloads
+          key: r2gui-native-downloads-${{ hashFiles('packages/r2gui_ffi/native/cmake/*Release.cmake') }}
+
+      - name: Build and verify Android release APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ./tool/build-android.sh apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk dist/R2Gui-android-universal.apk
+          unzip -l dist/R2Gui-android-universal.apk | grep -q 'lib/arm64-v8a/libr2gui.so'
+          unzip -l dist/R2Gui-android-universal.apk | grep -q 'lib/x86_64/libr2gui.so'
+
+          ./tool/build-android.sh apk --release --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/R2Gui-android-arm64-v8a.apk
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist/R2Gui-android-x86_64.apk
+          unzip -l dist/R2Gui-android-arm64-v8a.apk | grep -q 'lib/arm64-v8a/libr2gui.so'
+          unzip -l dist/R2Gui-android-x86_64.apk | grep -q 'lib/x86_64/libr2gui.so'
+
+          {
+            echo "### Android APK Verification"
+            echo ""
+            echo '```text'
+            unzip -l dist/R2Gui-android-universal.apk | grep -E 'lib/(arm64-v8a|x86_64)/libr2gui\.so'
+            ls -lh dist/
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: R2Gui-android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  release:
+    needs:
+      - build-linux-x64
+      - build-linux-arm64
+      - build-android
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum R2Gui-* > SHA256SUMS.txt
+          )
+          {
+            echo "### Release Assets"
+            echo ""
+            echo '```text'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: release-assets/*
